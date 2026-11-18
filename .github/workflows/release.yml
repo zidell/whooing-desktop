@@ -24,7 +24,7 @@ jobs:
     runs-on: ${{ matrix.platform }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: install Linux system dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -33,19 +33,21 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
 
       - name: setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: lts/*
 
       - name: setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        # stable 브랜치 커밋으로 고정. SHA로 부르면 툴체인을 ref 이름에서 못 읽어 toolchain을 직접 준다
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable (2026-11-15)
         with:
+          toolchain: stable
           # macOS는 universal binary(Apple Silicon + Intel)로 빌드하기 위해 두 타겟 모두 설치.
           # Windows는 x64(호스트 기본 타겟)에 더해 MSIX용 arm64를 추가로 설치.
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.platform == 'windows-latest' && 'aarch64-pc-windows-msvc' || '' }}
 
       - name: cache Rust build artifacts
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
 
@@ -78,40 +80,42 @@ jobs:
           msix_major=$(( ${ver%%.*} + 2 ))
           echo "MSIX_VERSION=$msix_major.${ver#*.}.0" >> "$GITHUB_ENV"
 
-      # Tauri 번들러는 APPLE_CERTIFICATE 등이 "존재하기만" 해도(빈 문자열이어도) 서명을 시도한다.
-      # 시크릿이 비어있는 채로 env에 주입하면 빈 인증서 import가 실패하므로,
-      # 시크릿이 실제로 채워진 경우에만 GITHUB_ENV에 등록해 env var 자체가 없도록 한다.
-      - name: configure macOS signing env
+      # 서명 비밀값(Apple 인증서·Apple ID, 업데이터 서명 키)은 이 빌드 단계의 env에만 둔다.
+      # GITHUB_ENV에 쓰면 같은 job의 이후 모든 단계(서드파티 액션의 post 단계 포함)에 퍼진다.
+      # 업데이터 산출물(createUpdaterArtifacts)과 공증은 맥 빌드뿐이라 비밀값은 맥 단계에만 준다.
+      # 맥 자동 업데이트용 서명 키: tauri.macos.conf.json의 createUpdaterArtifacts로 맥 빌드만
+      # .app.tar.gz + .sig를 만들고, tauri-action이 그걸로 latest.json을 릴리즈에 올린다.
+      # 키를 잃으면 이미 설치된 앱이 더 이상 업데이트를 못 받는다(백업은 1Password).
+      # Tauri 번들러는 APPLE_CERTIFICATE가 빈 문자열이어도 서명을 시도하므로 시크릿이 반드시
+      # 채워져 있어야 한다(예전엔 비었을 때 건너뛰었지만 지금은 전부 등록돼 있다).
+      - name: build and release (macOS)
         if: matrix.platform == 'macos-latest'
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          if [ -n "$APPLE_CERTIFICATE" ]; then
-            echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE" >> "$GITHUB_ENV"
-            echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
-            echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
-            echo "APPLE_ID=$APPLE_ID" >> "$GITHUB_ENV"
-            echo "APPLE_PASSWORD=$APPLE_PASSWORD" >> "$GITHUB_ENV"
-            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID" >> "$GITHUB_ENV"
-          fi
-
-      # 맥 자동 업데이트용 서명 키. tauri.macos.conf.json의 createUpdaterArtifacts로 맥 빌드만
-      # .app.tar.gz + .sig를 만들고, tauri-action이 그걸로 latest.json을 릴리즈에 올린다.
-      # 키를 잃으면 이미 설치된 앱이 더 이상 업데이트를 못 받는다(백업은 1Password).
-      - name: build and release
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          # macOS만 universal-apple-darwin(Apple Silicon + Intel 통합 바이너리)로 빌드
-          args: ${{ matrix.platform == 'macos-latest' && '--target universal-apple-darwin' || '' }}
+          # Apple Silicon + Intel 통합 바이너리
+          args: --target universal-apple-darwin
+          tagName: ${{ inputs.tag || github.ref_name }}
+          releaseName: "Whooing Desktop ${{ inputs.tag || github.ref_name }}"
+          releaseBody: "See the assets below to download this version."
+          releaseDraft: false
+          prerelease: false
+
+      - name: build and release (Windows/Linux)
+        if: matrix.platform != 'macos-latest'
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
           tagName: ${{ inputs.tag || github.ref_name }}
           releaseName: "Whooing Desktop ${{ inputs.tag || github.ref_name }}"
           releaseBody: "See the assets below to download this version."
