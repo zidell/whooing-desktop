@@ -151,8 +151,9 @@ fn link_action(url: &tauri::Url, new_window: bool, app_page: bool) -> LinkAction
     }
     return LinkAction::Stay;
   }
-  if !new_window && (is_internal_url(url) || (!app_page && matches!(url.scheme(), "data" | "blob")))
-  {
+  // data:/blob: are how pages hand generated files (Excel exports) to the download
+  // handler. WebKitGTK asks the navigation policy before it starts such a download.
+  if !new_window && (is_internal_url(url) || matches!(url.scheme(), "data" | "blob")) {
     LinkAction::Stay
   } else {
     LinkAction::Block
@@ -573,6 +574,16 @@ mod tests {
     assert_eq!(link_action(&external, false, true), LinkAction::Tab);
     assert_eq!(link_action(&external, false, false), LinkAction::Stay);
     assert_eq!(link_action(&external, true, false), LinkAction::Tab);
+    for address in [
+      "blob:https://whooing.com/0b3f0c2e-6a52-4c1e-9d1b-2f3c4d5e6f70",
+      "data:application/octet-stream;base64,AA==",
+    ] {
+      let url = address.parse().unwrap();
+      for app_page in [false, true] {
+        assert_eq!(link_action(&url, false, app_page), LinkAction::Stay, "{address}");
+        assert_eq!(link_action(&url, true, app_page), LinkAction::Block, "{address}");
+      }
+    }
     for address in [
       "file:///C:/test",
       "javascript:alert(1)",

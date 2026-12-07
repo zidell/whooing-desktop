@@ -1,14 +1,15 @@
 //! Desktop tab chrome lives in a trusted local webview. Content webviews never
 //! receive tab-management IPC permissions, including when showing external sites.
 use std::{
-  path::Path,
+  collections::HashMap,
+  path::{Path, PathBuf},
   sync::{mpsc, Mutex},
 };
 
 use serde::Serialize;
 use tauri::{
   menu::{Menu, MenuBuilder, MenuEvent, MenuItemBuilder},
-  webview::{NewWindowResponse, WebviewBuilder},
+  webview::{DownloadEvent, NewWindowResponse, WebviewBuilder},
   AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, WebviewWindowBuilder,
   WindowEvent,
 };
@@ -48,6 +49,8 @@ pub struct DesktopTabs {
   closed: Mutex<Vec<ClosedTab>>,
   context_menu: Mutex<Option<Menu<tauri::Wry>>>,
   zoom_percent: Mutex<i32>,
+  // macOS reports no path when a download finishes, so remember where it was sent.
+  downloads: Mutex<HashMap<String, PathBuf>>,
 }
 
 enum Action {
@@ -251,6 +254,7 @@ pub fn setup(app: &tauri::App, start_url: Url, home: Url) -> tauri::Result<()> {
     closed: Mutex::default(),
     context_menu: Mutex::default(),
     zoom_percent: Mutex::new(load_zoom(&app.path().app_config_dir()?.join("zoom.json"))),
+    downloads: Mutex::default(),
   });
   app.on_menu_event(on_menu_event);
   #[cfg(target_os = "macos")]
@@ -460,6 +464,33 @@ fn shortcut(app: &AppHandle, id: &str, url: &Url) {
   }
 }
 
+// Without a download handler WKWebView silently drops attachments and `a[download]`
+// links, so every tab saves them itself. wry already picks the OS download folder and
+// numbers duplicate names; when the file is complete it is shown in the file manager.
+fn download(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
+  let downloads = &app.state::<DesktopTabs>().downloads;
+  match event {
+    DownloadEvent::Requested { url, destination } => {
+      downloads
+        .lock()
+        .unwrap()
+        .insert(url.to_string(), destination.clone());
+    }
+    DownloadEvent::Finished { url, path, success } => {
+      let saved = downloads.lock().unwrap().remove(url.as_str());
+      if !success {
+        log::warn!("Download failed: {url}");
+      } else if let Some(path) = path.or(saved) {
+        if let Err(error) = tauri_plugin_opener::reveal_item_in_dir(&path) {
+          log::warn!("Could not reveal download {}: {error}", path.display());
+        }
+      }
+    }
+    _ => {}
+  }
+  true
+}
+
 fn create(
   app: &AppHandle,
   url: Url,
@@ -474,6 +505,7 @@ fn create(
   let popup_app = app.clone();
   let popup_id = id.clone();
   let title_app = app.clone();
+  let download_app = app.clone();
   let builder = WebviewBuilder::new(&id, WebviewUrl::External(url.clone()))
     .background_color(tauri::webview::Color(37, 37, 37, 255))
     .focused(false)
@@ -499,6 +531,7 @@ fn create(
         LinkAction::Block => false,
       }
     })
+    .on_download(move |_, event| download(&download_app, event))
     .on_new_window(move |url, _| {
       match link_action(&url, true, false) {
         LinkAction::Tab => send(&popup_app, Action::OpenAfter(url, popup_id.clone())),
