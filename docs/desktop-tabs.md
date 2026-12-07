@@ -120,4 +120,4 @@ Rust 테스트 13개(파일 저장 후 다시 읽기·100% 복원 저장·범위
 
 탭 웹뷰는 다운로드 핸들러로 첨부(`Content-Disposition: attachment`)·`a[download]`·blob/data 파일을 OS 기본 다운로드 폴더에 저장한다(브라우저의 다운로드 경로 설정과는 무관). 저장 뒤 파일 관리자는 열지 않는다(브라우저와 같게, 2026-12-07 사용자 요청).
 
-후잉웹 엑셀 내보내기는 S3 presigned 주소를 숨은 iframe(`#iframe-download`)에 넣어 받는다. 이동 콜백은 URL만 받아 하위 프레임 이동을 구분하지 못하므로, WebKitGTK(Linux)와 WKWebView(macOS)는 이 이동을 앱 페이지의 외부 링크로 보고 새 탭에서 연다. 그 탭의 첫 주소가 그대로 다운로드가 되면 브라우저처럼 탭을 닫고(닫은 탭 복구 목록에 넣지 않음) 연 탭으로 돌아간다. WebView2(Windows)의 NavigationStarting은 최상위 프레임만 알리므로 iframe 다운로드가 탭을 만들지 않는다.
+후잉웹 엑셀 내보내기는 S3 presigned 주소를 숨은 iframe(`#iframe-download`)에 넣어 받는다. 이동 콜백은 URL만 받아 하위 프레임 이동을 구분하지 못하므로, WebKitGTK(Linux)와 WKWebView(macOS)는 이 이동을 앱 페이지의 외부 링크로 보고 새 탭에서 연다. 다운로드가 끝나면(`Finished`) 그 주소로 열린 탭을 브라우저처럼 닫고(닫은 탭 복구 목록에 넣지 않음) 연 탭으로 돌아간다. 탭은 잠깐 보였다가 사라진다. 어느 웹뷰가 알렸는지가 아니라 주소로 찾는다. WebKitGTK는 웹 컨텍스트를 공유해 모든 탭이 모든 다운로드 완료를 받고, 2.54에서는 `Requested`가 오지 않았다(2026-12-07 Linux 실측). 완료 뒤에 닫으므로 진행 중 다운로드가 끊기지 않는다. WebView2(Windows)의 NavigationStarting은 최상위 프레임만 알리므로 iframe 다운로드가 탭을 만들지 않는다.

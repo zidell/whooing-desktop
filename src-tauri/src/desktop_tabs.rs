@@ -471,25 +471,29 @@ fn shortcut(app: &AppHandle, id: &str, url: &Url) {
 //
 // Whooing's Excel export loads the file into a hidden iframe. The navigation callback only
 // gets a URL, so WebKitGTK/WKWebView cannot tell that subframe load from a top-level
-// external link and open it as a tab. A tab whose very first address turns out to be a
-// download is closed again, as browsers do, and its opener is shown.
-fn download(app: &AppHandle, tab: &str, event: DownloadEvent<'_>) -> bool {
-  match event {
-    DownloadEvent::Requested { url, .. } => {
-      let popups = &app.state::<DesktopTabs>().popups;
-      let opener = {
-        let mut popups = popups.lock().unwrap();
-        match popups.get(tab) {
-          Some((opened, _)) if *opened == url => popups.remove(tab).map(|(_, opener)| opener),
-          _ => None,
-        }
-      };
-      if let Some(opener) = opener {
-        send(app, Action::DiscardDownloadTab(tab.into(), opener));
-      }
+// external link and open it as a tab. A tab opened with exactly the downloaded address
+// showed nothing but that download, so it is closed again, as browsers do.
+// Match on the address, not the reporting webview: WebKitGTK shares one web context, so
+// every tab is told about every download, and it does not report `Requested` reliably
+// (not at all with WebKitGTK 2.54). Closing only after `Finished` also keeps the tab's
+// download from being cut off.
+fn download(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
+  if let DownloadEvent::Finished { url, success, .. } = event {
+    if !success {
+      log::warn!("Download failed: {url}");
     }
-    DownloadEvent::Finished { url, success: false, .. } => log::warn!("Download failed: {url}"),
-    _ => {}
+    let state = app.state::<DesktopTabs>();
+    let tab = {
+      let mut popups = state.popups.lock().unwrap();
+      let tab = popups
+        .iter()
+        .find(|(_, (opened, _))| *opened == url)
+        .map(|(tab, _)| tab.clone());
+      tab.and_then(|tab| popups.remove(&tab).map(|(_, opener)| (tab, opener)))
+    };
+    if let Some((tab, opener)) = tab {
+      send(app, Action::DiscardDownloadTab(tab, opener));
+    }
   }
   true
 }
@@ -534,7 +538,7 @@ fn create(
         LinkAction::Block => false,
       }
     })
-    .on_download(move |view, event| download(&download_app, view.label(), event))
+    .on_download(move |_, event| download(&download_app, event))
     .on_new_window(move |url, _| {
       match link_action(&url, true, false) {
         LinkAction::Tab => send(&popup_app, Action::OpenAfter(url, popup_id.clone())),
