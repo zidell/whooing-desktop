@@ -126,3 +126,13 @@ Rust 테스트 13개(파일 저장 후 다시 읽기·100% 복원 저장·범위
 2. 그 밖의 경로로 다운로드만 하는 탭이 열리면, 다운로드가 끝난 뒤(`Finished`) 그 주소로 열린 탭을 브라우저처럼 닫고(닫은 탭 복구 목록에 넣지 않음) 연 탭으로 돌아간다. 어느 웹뷰가 알렸는지가 아니라 주소로 찾는다. WebKitGTK는 웹 컨텍스트를 공유해 모든 탭이 모든 다운로드 완료를 받고, 2.54에서는 `Requested`가 오지 않았다(Linux 실측). 완료 뒤에 닫으므로 진행 중 다운로드가 끊기지 않는다.
 
 WebView2(Windows)의 NavigationStarting은 최상위 프레임만 알리므로 원래 iframe 다운로드가 탭을 만들지 않는다. 이동 정책·다운로드 처리는 세 OS 공통 코드이며 macOS·Windows는 코드로만 확인했다.
+
+2026-12-07 다운로드 수정(e541475)을 세 기기의 로컬 실행본에 반영했다. 모두 기본 설정(whooing.com)이다.
+
+| 기기 | 소스 | 빌드 | 실행본 |
+| --- | --- | --- | --- |
+| Linux 노트북 | `~/Sites/whooing-desktop` | `npx tauri build --no-bundle` | `src-tauri/target/release/whooing-desktop` (바로가기 `com.whooing.desktop.desktop`) |
+| Mac mini | `~/Sites/whooing-desktop` | `npx tauri build --bundles app` (nvm Node, 업데이터 서명 키 없음 오류는 `.tar.gz`에만 해당) | `~/Applications/Whooing.app`에 복사 |
+| Windows PC | `~/Sites/whooing-desktop` (이날 새로 클론, Node 없음) | `cargo build` (debug, `TAURI_CONFIG` 없음) — release 빌드는 실행 시 `whooing://`를 등록하지 않아 로그인 복귀가 안 된다 | `src-tauri\target\debug\whooing-desktop.exe` |
+
+Mac 로컬 빌드는 소스 버전(0.1.1)이 배포 버전보다 낮아 자동 업데이트가 최신 릴리스로 덮어쓸 수 있다. 수정이 릴리스에 포함되기 전까지는 덮어써지면 다시 빌드·설치한다.
