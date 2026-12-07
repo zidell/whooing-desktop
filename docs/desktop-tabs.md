@@ -132,7 +132,7 @@ WebView2(Windows)의 NavigationStarting은 최상위 프레임만 알리므로 �
 | 기기 | 소스 | 빌드 | 실행본 |
 | --- | --- | --- | --- |
 | Linux 노트북 | `~/Sites/whooing-desktop` | `npx tauri build --no-bundle` | `src-tauri/target/release/whooing-desktop` (바로가기 `com.whooing.desktop.desktop`) |
-| Mac mini | `~/Sites/whooing-desktop` | `npx tauri build --bundles app` (nvm Node, 업데이터 서명 키 없음 오류는 `.tar.gz`에만 해당) | `~/Applications/Whooing.app`에 복사 |
+| Mac mini | `~/Sites/whooing-desktop` | `npx tauri build --bundles app --config <{"version":"최신 릴리스"} 파일>` (nvm Node, 업데이터 서명 키 없음 오류는 `.tar.gz`에만 해당) | `~/Applications/Whooing.app`에 복사 |
 | Windows PC | `~/Sites/whooing-desktop` (이날 새로 클론, Node 없음) | `cargo build` (debug, `TAURI_CONFIG` 없음) — release 빌드는 실행 시 `whooing://`를 등록하지 않아 로그인 복귀가 안 된다 | `src-tauri\target\debug\whooing-desktop.exe` |
 
-Mac 로컬 빌드는 소스 버전(0.1.1)이 배포 버전보다 낮아 자동 업데이트가 최신 릴리스로 덮어쓸 수 있다. 수정이 릴리스에 포함되기 전까지는 덮어써지면 다시 빌드·설치한다.
+Mac 로컬 빌드를 소스 버전(0.1.1) 그대로 설치하면 자동 업데이트가 시작 10초 뒤 최신 릴리스(이날 0.1.36)로 번들을 덮어쓴다(실측). 그래서 `--config`로 버전을 최신 릴리스와 같게 빌드한다. 이 경우 지금은 덮어쓰지 않고, 그보다 높은 다음 릴리스가 나오면 정상적으로 업데이트된다. `TAURI_CONFIG` 환경변수는 실행 파일에는 반영되지만 CLI가 만드는 Info.plist에는 반영되지 않아 `--config`를 쓴다. 설치 30초 뒤 번들이 빌드 결과와 같은 것을 확인했다.
