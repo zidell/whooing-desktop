@@ -2,7 +2,7 @@
 //! receive tab-management IPC permissions, including when showing external sites.
 use std::{
   collections::HashMap,
-  path::{Path, PathBuf},
+  path::Path,
   sync::{mpsc, Mutex},
 };
 
@@ -49,13 +49,14 @@ pub struct DesktopTabs {
   closed: Mutex<Vec<ClosedTab>>,
   context_menu: Mutex<Option<Menu<tauri::Wry>>>,
   zoom_percent: Mutex<i32>,
-  // macOS reports no path when a download finishes, so remember where it was sent.
-  downloads: Mutex<HashMap<String, PathBuf>>,
+  // Tabs opened from another tab: tab id -> (address it was opened with, opener tab id).
+  popups: Mutex<HashMap<String, (Url, String)>>,
 }
 
 enum Action {
   Open(Url),
   OpenAfter(Url, String),
+  DiscardDownloadTab(String, String),
   Select(String),
   Close(String),
   Cycle(i32),
@@ -254,7 +255,7 @@ pub fn setup(app: &tauri::App, start_url: Url, home: Url) -> tauri::Result<()> {
     closed: Mutex::default(),
     context_menu: Mutex::default(),
     zoom_percent: Mutex::new(load_zoom(&app.path().app_config_dir()?.join("zoom.json"))),
-    downloads: Mutex::default(),
+    popups: Mutex::default(),
   });
   app.on_menu_event(on_menu_event);
   #[cfg(target_os = "macos")]
@@ -465,27 +466,29 @@ fn shortcut(app: &AppHandle, id: &str, url: &Url) {
 }
 
 // Without a download handler WKWebView silently drops attachments and `a[download]`
-// links, so every tab saves them itself. wry already picks the OS download folder and
-// numbers duplicate names; when the file is complete it is shown in the file manager.
-fn download(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
-  let downloads = &app.state::<DesktopTabs>().downloads;
+// links, so every tab saves them itself. wry picks the OS download folder and numbers
+// duplicate names; like a browser, the file manager is not opened afterwards.
+//
+// Whooing's Excel export loads the file into a hidden iframe. The navigation callback only
+// gets a URL, so WebKitGTK/WKWebView cannot tell that subframe load from a top-level
+// external link and open it as a tab. A tab whose very first address turns out to be a
+// download is closed again, as browsers do, and its opener is shown.
+fn download(app: &AppHandle, tab: &str, event: DownloadEvent<'_>) -> bool {
   match event {
-    DownloadEvent::Requested { url, destination } => {
-      downloads
-        .lock()
-        .unwrap()
-        .insert(url.to_string(), destination.clone());
-    }
-    DownloadEvent::Finished { url, path, success } => {
-      let saved = downloads.lock().unwrap().remove(url.as_str());
-      if !success {
-        log::warn!("Download failed: {url}");
-      } else if let Some(path) = path.or(saved) {
-        if let Err(error) = tauri_plugin_opener::reveal_item_in_dir(&path) {
-          log::warn!("Could not reveal download {}: {error}", path.display());
+    DownloadEvent::Requested { url, .. } => {
+      let popups = &app.state::<DesktopTabs>().popups;
+      let opener = {
+        let mut popups = popups.lock().unwrap();
+        match popups.get(tab) {
+          Some((opened, _)) if *opened == url => popups.remove(tab).map(|(_, opener)| opener),
+          _ => None,
         }
+      };
+      if let Some(opener) = opener {
+        send(app, Action::DiscardDownloadTab(tab.into(), opener));
       }
     }
+    DownloadEvent::Finished { url, success: false, .. } => log::warn!("Download failed: {url}"),
     _ => {}
   }
   true
@@ -531,7 +534,7 @@ fn create(
         LinkAction::Block => false,
       }
     })
-    .on_download(move |_, event| download(&download_app, event))
+    .on_download(move |view, event| download(&download_app, view.label(), event))
     .on_new_window(move |url, _| {
       match link_action(&url, true, false) {
         LinkAction::Tab => send(&popup_app, Action::OpenAfter(url, popup_id.clone())),
@@ -636,7 +639,7 @@ fn reusable_url(url: &Url) -> bool {
     && !url.path().starts_with("/auth/security")
 }
 
-fn close_tabs(app: &AppHandle, ids: &[String]) -> tauri::Result<()> {
+fn close_tabs(app: &AppHandle, ids: &[String], remember: bool) -> tauri::Result<()> {
   let before = snapshot(app);
   let ids: Vec<_> = before
     .tabs
@@ -656,7 +659,7 @@ fn close_tabs(app: &AppHandle, ids: &[String]) -> tauri::Result<()> {
   // Store batch closes right-to-left: LIFO reopen then restores their original order.
   for id in ids.iter().rev() {
     if let Some(view) = app.get_webview(id) {
-      let restore = view.url().ok().filter(reusable_url);
+      let restore = view.url().ok().filter(|url| remember && reusable_url(url));
       view.close()?;
       if let Some(url) = restore {
         let index = before.tabs.iter().position(|tab| tab.id == *id).unwrap();
@@ -675,6 +678,7 @@ fn close_tabs(app: &AppHandle, ids: &[String]) -> tauri::Result<()> {
       .unwrap()
       .tabs
       .retain(|tab| tab.id != *id);
+    app.state::<DesktopTabs>().popups.lock().unwrap().remove(id);
   }
   resize(app)?;
   let after = snapshot(app);
@@ -857,10 +861,27 @@ fn perform(app: &AppHandle, action: Action, next_id: &mut usize) -> tauri::Resul
         .iter()
         .position(|tab| tab.id == id)
         .map(|index| index + 1);
-      create(app, url, next_id, index)?;
+      // create() names the new tab with the next counter value.
+      let tab = format!("page-{}", *next_id + 1);
+      let popups = &app.state::<DesktopTabs>().popups;
+      popups.lock().unwrap().insert(tab.clone(), (url.clone(), id));
+      if let Err(error) = create(app, url, next_id, index) {
+        popups.lock().unwrap().remove(&tab);
+        return Err(error);
+      }
+    }
+    Action::DiscardDownloadTab(id, opener) => {
+      let state = snapshot(app);
+      // Never close the window because the only remaining tab was a download.
+      if state.tabs.len() > 1 {
+        close_tabs(app, &[id.clone()], false)?;
+        if state.active == id {
+          select(app, &opener)?;
+        }
+      }
     }
     Action::Close(id) => {
-      close_tabs(app, &[id])?;
+      close_tabs(app, &[id], true)?;
     }
     Action::Cycle(delta) => {
       let state = snapshot(app);
@@ -964,6 +985,7 @@ fn perform(app: &AppHandle, action: Action, next_id: &mut usize) -> tauri::Resul
             .filter(|tab| tab.id != id)
             .map(|tab| tab.id.clone())
             .collect::<Vec<_>>(),
+          true,
         )?;
       }
     }
@@ -976,6 +998,7 @@ fn perform(app: &AppHandle, action: Action, next_id: &mut usize) -> tauri::Resul
             .iter()
             .map(|tab| tab.id.clone())
             .collect::<Vec<_>>(),
+          true,
         )?;
       }
     }
