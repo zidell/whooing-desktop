@@ -131,6 +131,19 @@ fn must_open_in_browser(url: &tauri::Url) -> bool {
   }
 }
 
+// A presigned storage address that asks for `Content-Disposition: attachment` (S3's
+// `response-content-disposition`) is only ever saved, never shown, so loading it in place
+// cannot replace the page. Whooing's Excel export puts such an address into a hidden
+// iframe; the navigation callback cannot tell a subframe from the page, so without this
+// the export would open an empty tab.
+fn is_attachment_url(url: &tauri::Url) -> bool {
+  url.scheme() == "https"
+    && url.query_pairs().any(|(key, value)| {
+      key.eq_ignore_ascii_case("response-content-disposition")
+        && value.trim_start().to_ascii_lowercase().starts_with("attachment")
+    })
+}
+
 #[derive(Debug, PartialEq)]
 enum LinkAction {
   Stay,
@@ -145,6 +158,9 @@ fn link_action(url: &tauri::Url, new_window: bool, app_page: bool) -> LinkAction
   if is_external_url(url) {
     if must_open_in_browser(url) {
       return LinkAction::Browser;
+    }
+    if !new_window && is_attachment_url(url) {
+      return LinkAction::Stay;
     }
     if new_window || (app_page && !url.host_str().is_some_and(is_app_origin)) {
       return LinkAction::Tab;
@@ -574,6 +590,15 @@ mod tests {
     assert_eq!(link_action(&external, false, true), LinkAction::Tab);
     assert_eq!(link_action(&external, false, false), LinkAction::Stay);
     assert_eq!(link_action(&external, true, false), LinkAction::Tab);
+    let export: tauri::Url = "https://bucket.s3.ap-northeast-1.amazonaws.com/a/b?X-Amz-Expires=60&response-content-disposition=attachment%3B%20filename%3D%22download.xlsx%22".parse().unwrap();
+    for app_page in [false, true] {
+      assert_eq!(link_action(&export, false, app_page), LinkAction::Stay);
+      assert_eq!(link_action(&export, true, app_page), LinkAction::Tab);
+    }
+    let inline: tauri::Url = "https://bucket.s3.amazonaws.com/a?response-content-disposition=inline".parse().unwrap();
+    assert_eq!(link_action(&inline, false, true), LinkAction::Tab);
+    let plain: tauri::Url = "http://example.com/a?response-content-disposition=attachment".parse().unwrap();
+    assert_eq!(link_action(&plain, false, true), LinkAction::Tab);
     for address in [
       "blob:https://whooing.com/0b3f0c2e-6a52-4c1e-9d1b-2f3c4d5e6f70",
       "data:application/octet-stream;base64,AA==",

@@ -120,4 +120,9 @@ Rust 테스트 13개(파일 저장 후 다시 읽기·100% 복원 저장·범위
 
 탭 웹뷰는 다운로드 핸들러로 첨부(`Content-Disposition: attachment`)·`a[download]`·blob/data 파일을 OS 기본 다운로드 폴더에 저장한다(브라우저의 다운로드 경로 설정과는 무관). 저장 뒤 파일 관리자는 열지 않는다(브라우저와 같게, 2026-12-07 사용자 요청).
 
-후잉웹 엑셀 내보내기는 S3 presigned 주소를 숨은 iframe(`#iframe-download`)에 넣어 받는다. 이동 콜백은 URL만 받아 하위 프레임 이동을 구분하지 못하므로, WebKitGTK(Linux)와 WKWebView(macOS)는 이 이동을 앱 페이지의 외부 링크로 보고 새 탭에서 연다. 다운로드가 끝나면(`Finished`) 그 주소로 열린 탭을 브라우저처럼 닫고(닫은 탭 복구 목록에 넣지 않음) 연 탭으로 돌아간다. 탭은 잠깐 보였다가 사라진다. 어느 웹뷰가 알렸는지가 아니라 주소로 찾는다. WebKitGTK는 웹 컨텍스트를 공유해 모든 탭이 모든 다운로드 완료를 받고, 2.54에서는 `Requested`가 오지 않았다(2026-12-07 Linux 실측). 완료 뒤에 닫으므로 진행 중 다운로드가 끊기지 않는다. WebView2(Windows)의 NavigationStarting은 최상위 프레임만 알리므로 iframe 다운로드가 탭을 만들지 않는다.
+후잉웹 엑셀 내보내기는 S3 presigned 주소를 숨은 iframe(`#iframe-download`)에 넣어 받는다. 이동 콜백은 URL만 받아 하위 프레임 이동을 구분하지 못하므로, WebKitGTK(Linux)와 WKWebView(macOS)는 이 이동을 앱 페이지의 외부 링크로 보고 새 탭을 열었다. 웹은 고치지 않고 앱에서 두 겹으로 막는다(2026-12-07).
+
+1. 주소에 `response-content-disposition=attachment`가 있는 https 주소(presigned 첨부 다운로드)는 그 자리에서 진행한다(`is_attachment_url`). 첨부 응답은 화면을 바꾸지 않고 저장만 되므로 iframe·최상위 어느 쪽이든 페이지를 잃지 않는다. 새 창 요청(`target=_blank`)은 기존대로 탭이다. Linux에서 새 탭 없이 저장되는 것을 실제 화면으로 확인했다.
+2. 그 밖의 경로로 다운로드만 하는 탭이 열리면, 다운로드가 끝난 뒤(`Finished`) 그 주소로 열린 탭을 브라우저처럼 닫고(닫은 탭 복구 목록에 넣지 않음) 연 탭으로 돌아간다. 어느 웹뷰가 알렸는지가 아니라 주소로 찾는다. WebKitGTK는 웹 컨텍스트를 공유해 모든 탭이 모든 다운로드 완료를 받고, 2.54에서는 `Requested`가 오지 않았다(Linux 실측). 완료 뒤에 닫으므로 진행 중 다운로드가 끊기지 않는다.
+
+WebView2(Windows)의 NavigationStarting은 최상위 프레임만 알리므로 원래 iframe 다운로드가 탭을 만들지 않는다. 이동 정책·다운로드 처리는 세 OS 공통 코드이며 macOS·Windows는 코드로만 확인했다.
