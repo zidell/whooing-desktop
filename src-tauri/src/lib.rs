@@ -480,6 +480,18 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn glib_variant_strings_iterate_in_both_directions() {
+        use gtk::glib::variant::ToVariant;
+        let array = ["first", "중간", "last"].to_variant();
+        let mut strings = array.array_iter_str().unwrap();
+        assert_eq!(strings.next(), Some("first"));
+        assert_eq!(strings.next_back(), Some("last"));
+        assert_eq!(strings.next(), Some("중간"));
+        assert_eq!(strings.next_back(), None);
+    }
+
   use super::*;
 
   #[test]
